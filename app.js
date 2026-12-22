@@ -2,7 +2,7 @@
 (() => {
   // ===================== Sabitler =====================
   const KEY = 'hexakasa_data_v1';
-  const VERSION = '1.3.2';
+  const VERSION = '1.4.0';
   const MONTHS = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
   const WDS = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
   const WDL = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
@@ -494,7 +494,7 @@
         <button class="row" data-act="favs">Sık kullanılanlar <span class="arrow">${D.favorites.length} ›</span></button>
       </div>
       <div class="group"><div class="gh">Yedekleme</div>
-        <button class="row" data-act="xlsx"><span>📊 Excel olarak indir<small>İşlemler, aylık özet ve hesaplar (.xlsx)</small></span><span class="arrow">›</span></button>
+        <button class="row" data-act="xlsx"><span>📊 Excel olarak indir<small>İstediğin ayı seç, o ayın harcamaları insin (.xlsx)</small></span><span class="arrow">›</span></button>
         <button class="row" data-act="export"><span>💾 Tam yedek al<small>Geri yükleme için (.json)</small></span><span class="arrow">›</span></button>
         <button class="row" data-act="import"><span>♻️ Yedekten geri yükle<small>.json yedek dosyasını seç</small></span><span class="arrow">›</span></button>
       </div>
@@ -837,9 +837,33 @@
       `<sheetData>${body}</sheetData>` +
       (filter ? `<autoFilter ref="A1:${colName(widths.length - 1)}${rows.length}"/>` : '') + '</worksheet>';
   }
-  function exportXLSX() {
+  // Excel için ay seçimi: işlem olan aylar (yeniden eskiye) + tümü
+  function openXlsxPicker() {
+    const per = new Map();
+    for (const t of D.tx) {
+      const p = curPeriod(parseDate(t.date)), k = p.y * 12 + p.m;
+      if (!per.has(k)) per.set(k, { y: p.y, m: p.m, n: 0, inc: 0, exp: 0 });
+      const o = per.get(k); o.n++;
+      if (t.type === 'income') o.inc += t.amount; else if (t.type === 'expense') o.exp += t.amount;
+    }
+    const list = [...per.entries()].sort((a, b) => b[0] - a[0]).map(e => e[1]);
+    const rows = list.map(o => {
+      const r = periodRange(o.y, o.m);
+      return `<button class="row" data-act="xlsxm" data-v="${o.y}-${o.m}"><span>📅 ${MONTHS[o.m]} ${o.y}<small>${ms() !== 1 ? `${shortDay(r[2])} – ${shortDay(r[3])} · ` : ''}${o.n} işlem · Gider ${moneyC(o.exp)} · Gelir ${moneyC(o.inc)}</small></span><span class="arrow">⬇</span></button>`;
+    }).join('');
+    openSheet(`<div class="sheethead"><button data-act="close">✕</button><b>📊 Excel olarak indir</b><span class="sp"></span></div>
+      <div class="sresult">Hangi ayın harcamalarını indirmek istiyorsun?</div>
+      ${list.length ? `<div class="group">${rows}</div>
+      <div class="group"><button class="row" data-act="xlsxall"><span>🗂️ Tüm işlemler<small>Bütün aylar tek dosyada, aylık özet ve hesaplar</small></span><span class="arrow">⬇</span></button></div>`
+      : empty('Henüz işlem yok', 'İşlem ekledikten sonra Excel olarak indirebilirsin.')}`);
+  }
+  const asciiTR = s => s.replace(/[çÇğĞıİöÖşŞüÜ]/g, ch => ({ ç: 'c', Ç: 'C', ğ: 'g', Ğ: 'G', ı: 'i', İ: 'I', ö: 'o', Ö: 'O', ş: 's', Ş: 'S', ü: 'u', Ü: 'U' })[ch]);
+
+  // per verilirse ({y, m}) sadece o ayın işlemleri; verilmezse tüm işlemler
+  function exportXLSX(per) {
     const typeName = { income: 'Gelir', expense: 'Gider', transfer: 'Transfer' };
-    const sorted = [...D.tx].sort((a, b) => a.date.localeCompare(b.date) || (a.created || 0) - (b.created || 0));
+    const src = per ? txMonth(per.y, per.m) : D.tx;
+    const sorted = [...src].sort((a, b) => a.date.localeCompare(b.date) || (a.created || 0) - (b.created || 0));
 
     // 1) İşlemler
     const txRows = [['Tarih', 'Tür', 'Kategori', 'Alt Kategori', 'Hesap', 'Hedef Hesap', 'Tutar', 'Not']];
@@ -848,6 +872,41 @@
         accOf(t.accountId)?.name || '', accOf(t.toAccountId)?.name || '', { n: t.amount }, t.note || '']);
     }
 
+    const fmtD = d => `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()}`;
+    let sheets, fname;
+    if (per) {
+      // Aylık dosya: işlemler + kategori özeti
+      const [, , sd, ed] = periodRange(per.y, per.m), sm = sums(sorted);
+      const sumRows = [[{ t: `${MONTHS[per.m]} ${per.y}`, b: true }, { t: `${fmtD(sd)} – ${fmtD(ed)}`, b: true }, { t: '', b: true }, { t: '', b: true }],
+        ['Toplam Gelir', '', { n: sm.inc }, ''], ['Toplam Gider', '', { n: sm.exp }, ''], [{ t: 'Net', b: true }, '', { n: sm.tot, b: true }, ''], []];
+      for (const type of ['expense', 'income']) {
+        const total = type === 'expense' ? sm.exp : sm.inc;
+        const items = sorted.filter(t => t.type === type);
+        if (!items.length) continue;
+        const byCat = new Map();
+        for (const t of items) {
+          const k = t.categoryId || '';
+          if (!byCat.has(k)) byCat.set(k, { sum: 0, subs: new Map() });
+          const o = byCat.get(k); o.sum += t.amount;
+          const sn = subOf(t)?.name || '';
+          o.subs.set(sn, (o.subs.get(sn) || 0) + t.amount);
+        }
+        sumRows.push([{ t: type === 'expense' ? 'GİDERLER' : 'GELİRLER', b: true }, { t: 'Alt Kategori', b: true }, { t: 'Tutar', b: true }, { t: 'Oran %', b: true }]);
+        for (const [k, o] of [...byCat.entries()].sort((a, b) => b[1].sum - a[1].sum)) {
+          const c = findCat(type, k);
+          sumRows.push([c?.name || 'Kategorisiz', '', { n: o.sum }, { n: total ? Math.round(o.sum / total * 1000) / 10 : 0 }]);
+          const subs = [...o.subs.entries()].filter(([n]) => n).sort((a, b) => b[1] - a[1]);
+          if (subs.length) for (const [n, v] of [...subs, ...(o.subs.has('') ? [['(alt kategorisiz)', o.subs.get('')]] : [])])
+            sumRows.push(['', n, { n: v }, { n: o.sum ? Math.round(v / o.sum * 1000) / 10 : 0 }]);
+        }
+        sumRows.push([{ t: 'TOPLAM', b: true }, { t: '', b: true }, { n: total, b: true }, { t: '', b: true }], []);
+      }
+      sheets = [
+        { name: 'İşlemler', xml: sheetXml(txRows, [12, 10, 18, 16, 16, 16, 14, 30], true) },
+        { name: 'Kategori Özeti', xml: sheetXml(sumRows, [20, 24, 14, 10]) },
+      ];
+      fname = `hexa-kasa-${asciiTR(MONTHS[per.m]).toLowerCase()}-${per.y}.xlsx`;
+    } else {
     // 2) Aylık özet (ay başlangıç gününe göre)
     const sumRows = [['Dönem', 'Tarih Aralığı', 'Gelir', 'Gider', 'Net']];
     let ti = 0, te = 0;
@@ -857,7 +916,7 @@
       for (let guard = 0; guard < 1200; guard++) {
         const [s, e, sd, ed] = periodRange(p.y, p.m), sm = sums(inRange(D.tx, s, e));
         ti += sm.inc; te += sm.exp;
-        sumRows.push([`${MONTHS[p.m]} ${p.y}`, `${pad(sd.getDate())}.${pad(sd.getMonth() + 1)}.${sd.getFullYear()} – ${pad(ed.getDate())}.${pad(ed.getMonth() + 1)}.${ed.getFullYear()}`,
+        sumRows.push([`${MONTHS[p.m]} ${p.y}`, `${fmtD(sd)} – ${fmtD(ed)}`,
           { n: sm.inc }, { n: sm.exp }, { n: sm.tot }]);
         if (p.y === last.y && p.m === last.m) break;
         const nx = new Date(p.y, p.m + 1, 1); p = { y: nx.getFullYear(), m: nx.getMonth() };
@@ -871,11 +930,13 @@
     for (const a of D.accounts) { const b = balance(a); tb += b; accRows.push([a.name, a.group, { n: +a.initial || 0 }, { n: b }]); }
     accRows.push([{ t: 'TOPLAM', b: true }, '', '', { n: tb, b: true }]);
 
-    const sheets = [
+    sheets = [
       { name: 'İşlemler', xml: sheetXml(txRows, [12, 10, 18, 16, 16, 16, 14, 30], true) },
       { name: 'Aylık Özet', xml: sheetXml(sumRows, [16, 26, 14, 14, 14]) },
       { name: 'Hesaplar', xml: sheetXml(accRows, [22, 12, 18, 16]) },
     ];
+    fname = `hexa-kasa-tum-islemler-${today()}.xlsx`;
+    }
     const NS = 'http://schemas.openxmlformats.org';
     const files = [
       { name: '[Content_Types].xml', data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="${NS}/package/2006/content-types">` +
@@ -907,8 +968,8 @@
       ...sheets.map((s, i) => ({ name: `xl/worksheets/sheet${i + 1}.xml`, data: s.xml })),
     ];
     const blob = makeZip(files, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    download(`hexa-kasa-${today()}.xlsx`, blob, blob.type);
-    toast('Excel dosyası indirildi');
+    download(fname, blob, blob.type);
+    toast(per ? `${MONTHS[per.m]} ${per.y} Excel dosyası indirildi` : 'Excel dosyası indirildi');
   }
   $('#importfile').addEventListener('change', async e => {
     const f = e.target.files[0]; e.target.value = '';
@@ -1099,7 +1160,9 @@
       }
       case 'export': exportJSON(); break;
       case 'import': $('#importfile').click(); break;
-      case 'xlsx': exportXLSX(); break;
+      case 'xlsx': openXlsxPicker(); break;
+      case 'xlsxall': exportXLSX(); break;
+      case 'xlsxm': { const [y, m] = v.split('-').map(Number); exportXLSX({ y, m }); break; }
       case 'install': if (installEvt) { installEvt.prompt(); installEvt.userChoice.finally(() => { installEvt = null; render(); }); } break;
       case 'wipe':
         if (confirm('TÜM işlemler, hesaplar ve ayarlar silinecek. Emin misin?') && confirm('Bu geri alınamaz. Önce yedek almanı öneririm. Yine de silinsin mi?')) {
